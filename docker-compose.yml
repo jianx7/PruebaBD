@@ -1,0 +1,87 @@
+version: "3.8"
+
+services:
+  # -----------------------------
+  # Servicio: Postgres (base de datos)
+  # - expone el puerto para desarrollo local
+  # - monta un volumen persistente para datos
+  # - ejecuta archivos SQL en /docker-entrypoint-initdb.d al inicializar el volumen por 1ª vez
+  # -----------------------------
+  db:
+    image: postgres:15
+    container_name: gitas_pg
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      # persistencia DB
+      - pgdata:/var/lib/postgresql/data
+      # si quieres que Postgres ejecute SQL al iniciar por primera vez,
+      # coloca los SQL en docker/init/entrypoint-sql/ con nombres ordenados
+      - ./docker/init/entrypoint-sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # -----------------------------
+  # Servicio: migrator
+  # - contenedor temporal que espera a la DB y luego ejecuta las migraciones y seeds
+  # - útil para aplicar migraciones cada vez que levantes el stack (opcional)
+  # -----------------------------
+  migrator:
+    image: postgres:15       # usamos postgres para tener psql disponible
+    container_name: gitas_migrator
+    env_file:
+      - ./.env
+    depends_on:
+      - db
+    volumes:
+      # scripts de migración local (lectura)
+      - ./app/migrations:/migrations:ro
+      - ./app/seeds:/seeds:ro
+      - ./docker/init/run_migrations.sh:/run_migrations.sh:ro
+    entrypoint: ["/bin/bash", "/run_migrations.sh"]
+    # este servicio se detendrá cuando termine; no lo mantengas en producción
+    restart: "no"
+
+  # -----------------------------
+  # Servicio: adminer (GUI ligera para DB)
+  # -----------------------------
+  adminer:
+    image: adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+
+  # -----------------------------
+  # Servicio: api
+  # - construye la imagen de tu API (FastAPI / uvicorn)
+  # - copia el código de la carpeta `app/`
+  # - expone el puerto para dev
+  # -----------------------------
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: gitas_api
+    env_file:
+      - ./.env
+    depends_on:
+      - db
+    ports:
+      - "${API_PORT}:8000"
+    volumes:
+      # monta código para hot-reload si quieres (opcional)
+      - ./app:/usr/src/app/app:rw
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+volumes:
+  pgdata:
